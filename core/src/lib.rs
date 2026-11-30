@@ -10,6 +10,7 @@ pub mod templates;
 pub mod world;
 
 pub use error::Error;
+pub use markdown::MarkdownBackend;
 pub use templates::{Template, TemplateEntry, TemplateOptions};
 
 use std::time::Instant;
@@ -23,12 +24,19 @@ use crate::world::PdfWorld;
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     fm_section: Option<String>,
+    markdown_backend: MarkdownBackend,
 }
 
 impl RenderOptions {
     /// Read template arguments from this top-level front-matter mapping.
     pub fn with_fm_section(mut self, section: impl Into<String>) -> Self {
         self.fm_section = Some(section.into());
+        self
+    }
+
+    /// Select the Markdown parser and its native renderer.
+    pub fn with_markdown_backend(mut self, backend: MarkdownBackend) -> Self {
+        self.markdown_backend = backend;
         self
     }
 }
@@ -74,7 +82,11 @@ fn render_world(
     template: &Template,
     options: &RenderOptions,
 ) -> Result<(PdfWorld, Vec<u8>), Error> {
-    let doc = markdown::parse(markdown, options.fm_section.as_deref())?;
+    let doc = markdown::parse_with_backend(
+        markdown,
+        options.fm_section.as_deref(),
+        options.markdown_backend,
+    )?;
     debug!(
         markdown_bytes = markdown.len(),
         title = doc
@@ -145,6 +157,9 @@ fn format_errors(world: &PdfWorld, errors: &[typst::diag::SourceDiagnostic]) -> 
 mod tests {
     use super::*;
 
+    const MARKDOWN_BACKENDS: [MarkdownBackend; 2] =
+        [MarkdownBackend::PulldownCmark, MarkdownBackend::Comrak];
+
     #[test]
     fn compile_errors_include_a_source_location() {
         let template = Template::from_source(
@@ -172,10 +187,12 @@ mod tests {
         )
         .expect("build template");
 
-        let rendered = render("> [!NOTE]\n> Body", &template, &RenderOptions::default())
-            .expect("render alert");
-        assert!(!rendered.pdf.is_empty());
-        assert!(rendered.typst.contains("_tome_md_github_alert"));
+        for backend in MARKDOWN_BACKENDS {
+            let options = RenderOptions::default().with_markdown_backend(backend);
+            let rendered = render("> [!NOTE]\n> Body", &template, &options).expect("render alert");
+            assert!(!rendered.pdf.is_empty());
+            assert!(rendered.typst.contains("_tome_md_github_alert"));
+        }
     }
 
     #[test]
@@ -188,10 +205,12 @@ mod tests {
         .expect("build template");
 
         let markdown = "> [!NOTE]\n> Intro\n>\n> | A | B |\n> | --- | --- |\n> | 1 | 2 |";
-        let rendered = render(markdown, &template, &RenderOptions::default())
-            .expect("render alert with table");
-        assert!(!rendered.pdf.is_empty());
-        assert!(rendered.typst.contains("#table("), "{}", rendered.typst);
+        for backend in MARKDOWN_BACKENDS {
+            let options = RenderOptions::default().with_markdown_backend(backend);
+            let rendered = render(markdown, &template, &options).expect("render alert with table");
+            assert!(!rendered.pdf.is_empty());
+            assert!(rendered.typst.contains("#table("), "{}", rendered.typst);
+        }
     }
 
     #[test]
@@ -204,15 +223,42 @@ mod tests {
         .expect("build template");
 
         let markdown = "Before\n\n```{=typst}\n#v(1em)\n\n#align(center)[raw]\n```\n\nAfter";
-        let rendered =
-            render(markdown, &template, &RenderOptions::default()).expect("render raw typst block");
+        for backend in MARKDOWN_BACKENDS {
+            let options = RenderOptions::default().with_markdown_backend(backend);
+            let rendered = render(markdown, &template, &options).expect("render raw typst block");
+            assert!(!rendered.pdf.is_empty());
+            assert!(!rendered.typst.contains("{=typst}"), "{}", rendered.typst);
+            assert!(
+                rendered.typst.contains("#align(center)[raw]"),
+                "{}",
+                rendered.typst
+            );
+        }
+    }
+
+    #[test]
+    fn comrak_backend_renders_typst_and_pdf_without_html_fallback() {
+        let template = Template::from_source(
+            "#let template(body) = { for element in body { element.content } }",
+            "test.typ",
+            TemplateOptions::default(),
+        )
+        .expect("build template");
+        let markdown = "# Title\n\n**native** and <span>ignored</span>.";
+        let pulldown = render(markdown, &template, &RenderOptions::default())
+            .expect("render with Pulldown-CMark");
+        let options = RenderOptions::default().with_markdown_backend(MarkdownBackend::Comrak);
+        let rendered = render(markdown, &template, &options).expect("render with Comrak");
+
         assert!(!rendered.pdf.is_empty());
-        assert!(!rendered.typst.contains("{=typst}"), "{}", rendered.typst);
+        assert_eq!(rendered.typst, pulldown.typst);
+        assert_eq!(rendered.pdf, pulldown.pdf);
         assert!(
-            rendered.typst.contains("#align(center)[raw]"),
+            rendered.typst.contains("#strong[native]"),
             "{}",
             rendered.typst
         );
+        assert!(!rendered.typst.contains("<span>"), "{}", rendered.typst);
     }
 
     #[test]
@@ -225,11 +271,13 @@ mod tests {
         .expect("build template");
         let markdown = "# Title\n\nHello, world.";
 
-        let options = RenderOptions::default();
-        let rendered = render(markdown, &template, &options).expect("render");
-        let pdf = render_pdf(markdown, &template, &options).expect("render_pdf");
+        for backend in MARKDOWN_BACKENDS {
+            let options = RenderOptions::default().with_markdown_backend(backend);
+            let rendered = render(markdown, &template, &options).expect("render");
+            let pdf = render_pdf(markdown, &template, &options).expect("render_pdf");
 
-        assert!(!rendered.typst.is_empty());
-        assert_eq!(rendered.pdf, pdf);
+            assert!(!rendered.typst.is_empty());
+            assert_eq!(rendered.pdf, pdf);
+        }
     }
 }
