@@ -3,13 +3,22 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tracing::{debug, info};
 use tracing_subscriber::EnvFilter;
 
-use tome_md_core::{Error, RenderOptions, Template, TemplateOptions, render, render_pdf};
+use tome_md_core::{
+    Error, MarkdownBackend, RenderOptions, Template, TemplateOptions, render, render_pdf,
+};
 
 /// Compile Markdown to PDF through Typst.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+#[value(rename_all = "kebab-case")]
+enum MarkdownBackendArg {
+    PulldownCmark,
+    Comrak,
+}
+
 #[derive(Parser)]
 #[command(name = "tome", version, about)]
 struct Cli {
@@ -27,6 +36,10 @@ struct Cli {
     /// Read TomeMD template values from this front-matter YAML section
     #[arg(long, value_name = "KEY")]
     fm_section: Option<String>,
+
+    /// Select the Markdown parser backend
+    #[arg(long, value_enum, default_value = "pulldown-cmark")]
+    markdown_backend: MarkdownBackendArg,
 
     /// Also write the generated Typst source next to the PDF
     #[arg(long)]
@@ -140,6 +153,10 @@ fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .map_or_else(RenderOptions::default, |section| {
             RenderOptions::default().with_fm_section(section)
+        })
+        .with_markdown_backend(match cli.markdown_backend {
+            MarkdownBackendArg::PulldownCmark => MarkdownBackend::PulldownCmark,
+            MarkdownBackendArg::Comrak => MarkdownBackend::Comrak,
         });
 
     let (typst, pdf) = match &typst_path {

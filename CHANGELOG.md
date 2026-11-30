@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `--markdown-backend <pulldown-cmark|comrak>` and
+  `RenderOptions::with_markdown_backend` select the Markdown parser. The existing
+  pulldown-cmark backend remains the default.
 - A fenced block tagged `{=typst}` passes its body to Typst unchanged, for
   vertical space, page breaks and layout blocks that Markdown has no syntax
   for. Any other language hint still renders as a code block.

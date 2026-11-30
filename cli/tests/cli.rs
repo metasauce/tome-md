@@ -47,6 +47,36 @@ fn cleanup(dir: &Path) {
 }
 
 #[test]
+fn comrak_backend_can_be_selected_from_the_cli() {
+    let dir = temp_dir("comrak-backend");
+    let template = write_template(&dir);
+    let input = dir.join("input.md");
+    write_sample(&input);
+
+    let output = run(
+        &dir,
+        &[
+            input.as_path(),
+            Path::new("--template"),
+            template.as_path(),
+            Path::new("--markdown-backend"),
+            Path::new("comrak"),
+            Path::new("--keep-typ"),
+        ],
+    );
+
+    assert!(
+        output.status.success(),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(input.with_extension("typ").is_file());
+    assert!(input.with_extension("pdf").is_file());
+
+    cleanup(&dir);
+}
+
+#[test]
 fn refuses_to_overwrite_the_input_markdown() {
     let dir = temp_dir("overwrite-input");
     let template = write_template(&dir);
