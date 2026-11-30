@@ -47,6 +47,41 @@ fn cleanup(dir: &Path) {
 }
 
 #[test]
+fn markdown_backend_flag_selects_comrak() {
+    let dir = temp_dir("comrak-backend");
+    let template = write_template(&dir);
+    let input = dir.join("input.md");
+    let output_path = dir.join("out.pdf");
+    write_sample(&input);
+
+    let output = Command::new(bin())
+        .current_dir(&dir)
+        .env("RUST_LOG", "off")
+        .args([
+            input.as_os_str(),
+            std::ffi::OsStr::new("--template"),
+            template.as_os_str(),
+            std::ffi::OsStr::new("--markdown-backend"),
+            std::ffi::OsStr::new("comrak"),
+            std::ffi::OsStr::new("-o"),
+            output_path.as_os_str(),
+            std::ffi::OsStr::new("--keep-typ"),
+            std::ffi::OsStr::new("--force"),
+        ])
+        .output()
+        .expect("run tome-md");
+
+    assert!(
+        output.status.success(),
+        "rendering failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output_path.exists());
+    assert!(dir.join("out.typ").exists());
+    cleanup(&dir);
+}
+
+#[test]
 fn refuses_to_overwrite_the_input_markdown() {
     let dir = temp_dir("overwrite-input");
     let template = write_template(&dir);

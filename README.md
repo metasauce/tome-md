@@ -40,18 +40,21 @@ tome notes.md -o out/notes.pdf             # explicit output path
 tome notes.md -t my-template/template.typ  # custom template
 tome notes.md --keep-typ                   # keep the generated Typst source
 tome page.mdx --fm-section tome            # use the `tome` front-matter mapping
+tome notes.md --markdown-backend comrak    # use the native Comrak backend
 ```
 
 ## CLI
 
 ```
-tome <input.md> [--template <template.typ>] [-o <out.pdf>] [--fm-section <key>] [--keep-typ] [--force]
+tome <input.md> [--template <template.typ>] [-o <out.pdf>] [--fm-section <key>] [--markdown-backend <pulldown-cmark|comrak>] [--keep-typ] [--force]
 ```
 
 `--template` points at a `.typ` entry point; without it the bundled plain
 template is used. `--fm-section` optionally selects a top-level YAML mapping
-whose contents supply TomeMD template values. Existing outputs are rejected
-unless `--force` is given, and paths that would overwrite the template entry
+whose contents supply TomeMD template values. Pulldown-cmark remains the
+default Markdown backend; use `--markdown-backend comrak` to select the
+independent Comrak AST renderer. Existing outputs are rejected unless
+`--force` is given, and paths that would overwrite the template entry
 point, the input Markdown (or the
 PDF when `--keep-typ` is set) are always rejected. Exit codes: `0` success, `1`
 render error, `2` usage error.

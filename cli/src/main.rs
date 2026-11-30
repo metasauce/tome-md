@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use tracing::{debug, info};
 use tracing_subscriber::EnvFilter;
 
-use tome_md_core::{Error, RenderOptions, Template, TemplateOptions, render, render_pdf};
+use tome_md_core::{
+    Error, MarkdownBackend, RenderOptions, Template, TemplateOptions, render, render_pdf,
+};
 
 /// Compile Markdown to PDF through Typst.
 #[derive(Parser)]
@@ -28,6 +30,10 @@ struct Cli {
     #[arg(long, value_name = "KEY")]
     fm_section: Option<String>,
 
+    /// Markdown parser and renderer
+    #[arg(long, value_enum, default_value_t = CliMarkdownBackend::PulldownCmark)]
+    markdown_backend: CliMarkdownBackend,
+
     /// Also write the generated Typst source next to the PDF
     #[arg(long)]
     keep_typ: bool,
@@ -35,6 +41,22 @@ struct Cli {
     /// Overwrite existing output files
     #[arg(long)]
     force: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum CliMarkdownBackend {
+    #[default]
+    PulldownCmark,
+    Comrak,
+}
+
+impl From<CliMarkdownBackend> for MarkdownBackend {
+    fn from(backend: CliMarkdownBackend) -> Self {
+        match backend {
+            CliMarkdownBackend::PulldownCmark => Self::PulldownCmark,
+            CliMarkdownBackend::Comrak => Self::Comrak,
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -140,7 +162,8 @@ fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .map_or_else(RenderOptions::default, |section| {
             RenderOptions::default().with_fm_section(section)
-        });
+        })
+        .with_markdown_backend(cli.markdown_backend.into());
 
     let (typst, pdf) = match &typst_path {
         // The Typst source is only kept when it is written out.
