@@ -860,6 +860,17 @@ mod tests {
     }
 
     #[test]
+    fn bare_urls_and_smart_punctuation_match_existing_behavior() {
+        let doc =
+            parse_ok("Visit https://example.com and www.example.com. Use \"quotes\" -- and ...");
+        let body = doc.body();
+        assert!(!body.contains("#link("), "{body}");
+        assert!(body.contains("“quotes”"), "{body}");
+        assert!(body.contains("–"), "{body}");
+        assert!(body.contains("…"), "{body}");
+    }
+
+    #[test]
     fn nested_frontmatter() {
         let doc = parse_ok(
             "---\nsender:\n  name: Anja Ahlsen\n  address:\n    street: Beispielallee 28\nrecipient:\n  name: Finanzamt\n---\n\nHello",

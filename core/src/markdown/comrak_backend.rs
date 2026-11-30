@@ -20,6 +20,7 @@ pub(super) fn to_elements(markdown: &str) -> (Vec<Element>, bool) {
     options.extension.superscript = true;
     options.extension.subscript = true;
     options.extension.alerts = true;
+    options.parse.smart = true;
     let root = parse_document(&arena, markdown, &options);
     let mut emitter = Emitter::default();
     emitter.children(root);
