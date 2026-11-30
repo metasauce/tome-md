@@ -7,8 +7,20 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::Error;
 
+mod comrak_backend;
+
+/// Markdown parser and emitter implementation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarkdownBackend {
+    /// Existing Pulldown-CMark parser and emitter.
+    #[default]
+    PulldownCmark,
+    /// Comrak AST parser with a native Typst emitter.
+    Comrak,
+}
+
 /// A parsed document: front-matter values and the rendered element list.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Document {
     pub meta: Meta,
     pub elements: Vec<Element>,
@@ -138,8 +150,20 @@ impl Document {
 /// When `fm_section` is provided, only values from that top-level YAML
 /// mapping are exposed as front-matter metadata.
 pub fn parse(markdown: &str, fm_section: Option<&str>) -> Result<Document, Error> {
+    parse_with_backend(markdown, fm_section, MarkdownBackend::PulldownCmark)
+}
+
+/// Parse Markdown with the selected parser and direct Typst emitter.
+pub fn parse_with_backend(
+    markdown: &str,
+    fm_section: Option<&str>,
+    backend: MarkdownBackend,
+) -> Result<Document, Error> {
     let (meta, body) = split_frontmatter(markdown, fm_section)?;
-    let (elements, has_alerts) = to_elements(body);
+    let (elements, has_alerts) = match backend {
+        MarkdownBackend::PulldownCmark => to_elements(body),
+        MarkdownBackend::Comrak => comrak_backend::to_elements(body),
+    };
     Ok(Document {
         meta,
         elements,
@@ -827,7 +851,12 @@ mod tests {
     use super::*;
 
     fn parse_ok(input: &str) -> Document {
-        parse(input, None).expect("parse markdown")
+        let pulldown = parse_with_backend(input, None, MarkdownBackend::PulldownCmark)
+            .expect("parse with Pulldown-CMark");
+        let comrak =
+            parse_with_backend(input, None, MarkdownBackend::Comrak).expect("parse with Comrak");
+        assert_eq!(comrak, pulldown, "backend parity for input: {input:?}");
+        pulldown
     }
 
     #[test]
@@ -1151,6 +1180,27 @@ mod tests {
         let doc = parse_ok("[x]()");
         assert!(!doc.body().contains("#link(\"\")"), "body: {}", doc.body());
         assert!(doc.body().contains('x'), "body: {}", doc.body());
+    }
+
+    #[test]
+    fn task_lists_links_and_raw_html_use_native_typst_output() {
+        let doc = parse_ok(
+            "# Header\n\n**bold** and *emphasis*, ~~strike~~, [link](https://example.test) and ![alt](image.png).\n\n- [x] checked\n- [ ] unchecked\n\n<div>not emitted as HTML</div>\n",
+        );
+        let body = doc.body();
+        for expected in [
+            "= Header",
+            "#strong[bold]",
+            "#emph[emphasis]",
+            "#strike[strike]",
+            "#link(\"https://example.test\")[link]",
+            "#image(\"image.png\", alt: \"alt\")",
+            "☑ checked",
+            "☐ unchecked",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in {body}");
+        }
+        assert!(!body.contains("<div>"), "HTML leaked into Typst: {body}");
     }
 
     #[test]

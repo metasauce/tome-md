@@ -11,6 +11,7 @@ name = "tome_md_core"
 [dependencies]
 fontdb = "0.23"
 pulldown-cmark = "0.13.6"
+comrak = "=0.41.1"
 thiserror = "2"
 tracing = "0.1"
 typst = "0.15.1"
