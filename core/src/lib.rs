@@ -10,6 +10,7 @@ pub mod templates;
 pub mod world;
 
 pub use error::Error;
+pub use markdown::MarkdownBackend;
 pub use templates::{Template, TemplateEntry, TemplateOptions};
 
 use std::time::Instant;
@@ -23,12 +24,19 @@ use crate::world::PdfWorld;
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
     fm_section: Option<String>,
+    markdown_backend: MarkdownBackend,
 }
 
 impl RenderOptions {
     /// Read template arguments from this top-level front-matter mapping.
     pub fn with_fm_section(mut self, section: impl Into<String>) -> Self {
         self.fm_section = Some(section.into());
+        self
+    }
+
+    /// Select the Markdown parser used during rendering.
+    pub fn with_markdown_backend(mut self, backend: MarkdownBackend) -> Self {
+        self.markdown_backend = backend;
         self
     }
 }
@@ -74,7 +82,11 @@ fn render_world(
     template: &Template,
     options: &RenderOptions,
 ) -> Result<(PdfWorld, Vec<u8>), Error> {
-    let doc = markdown::parse(markdown, options.fm_section.as_deref())?;
+    let doc = markdown::parse_with_backend(
+        markdown,
+        options.fm_section.as_deref(),
+        options.markdown_backend,
+    )?;
     debug!(
         markdown_bytes = markdown.len(),
         title = doc
@@ -213,6 +225,28 @@ mod tests {
             "{}",
             rendered.typst
         );
+    }
+
+    #[test]
+    fn render_options_select_the_comrak_backend() {
+        let template = Template::from_source(
+            "#let template(title: none, body) = { for element in body { element.content } }",
+            "test.typ",
+            TemplateOptions::default(),
+        )
+        .expect("build template");
+        let markdown = "# Heading\n\nA **bold** paragraph with a table:\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+        let default = render(markdown, &template, &RenderOptions::default())
+            .expect("render with default backend");
+        let comrak = render(
+            markdown,
+            &template,
+            &RenderOptions::default().with_markdown_backend(MarkdownBackend::Comrak),
+        )
+        .expect("render with Comrak backend");
+
+        assert_eq!(comrak.typst, default.typst);
+        assert!(!comrak.pdf.is_empty());
     }
 
     #[test]
