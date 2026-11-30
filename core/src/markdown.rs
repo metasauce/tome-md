@@ -1,7 +1,10 @@
 //! Markdown -> Typst conversion with a small GFM subset.
 
+use comrak::nodes::{AstNode, ListType, NodeValue, TableAlignment};
+use comrak::{Arena, Options as ComrakOptions, parse_document};
 use pulldown_cmark::{
-    Alignment, BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd,
+    Alignment, BlockQuoteKind, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
+    Parser, Tag, TagEnd,
 };
 use serde_yaml_ng::{Mapping, Value};
 
@@ -133,13 +136,32 @@ impl Document {
     }
 }
 
+/// Markdown parser used when rendering documents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarkdownBackend {
+    /// Existing pulldown-cmark parser and the default backend.
+    #[default]
+    PulldownCmark,
+    /// Comrak CommonMark/GFM parser.
+    Comrak,
+}
+
 /// Parse Markdown (optional `key: value` front matter) and emit elements.
 ///
 /// When `fm_section` is provided, only values from that top-level YAML
 /// mapping are exposed as front-matter metadata.
 pub fn parse(markdown: &str, fm_section: Option<&str>) -> Result<Document, Error> {
+    parse_with_backend(markdown, fm_section, MarkdownBackend::PulldownCmark)
+}
+
+/// Parse Markdown with the selected backend.
+pub fn parse_with_backend(
+    markdown: &str,
+    fm_section: Option<&str>,
+    backend: MarkdownBackend,
+) -> Result<Document, Error> {
     let (meta, body) = split_frontmatter(markdown, fm_section)?;
-    let (elements, has_alerts) = to_elements(body);
+    let (elements, has_alerts) = to_elements(body, backend);
     Ok(Document {
         meta,
         elements,
@@ -149,12 +171,18 @@ pub fn parse(markdown: &str, fm_section: Option<&str>) -> Result<Document, Error
 
 /// Extract the Markdown tables as plain-text data. The first row is the header.
 pub fn extract_tables(markdown: &str) -> Vec<MarkdownTable> {
+    extract_tables_from_events(parser_events(markdown, MarkdownBackend::PulldownCmark))
+}
+
+fn extract_tables_from_events(
+    events: impl IntoIterator<Item = Event<'static>>,
+) -> Vec<MarkdownTable> {
     let mut tables = Vec::new();
     let mut table: Option<MarkdownTable> = None;
     let mut row: Vec<String> = Vec::new();
     let mut cell: Option<String> = None;
 
-    for event in Parser::new_ext(markdown, Options::all()) {
+    for event in events {
         match event {
             Event::Start(Tag::Table(_)) => {
                 table = Some(MarkdownTable { rows: Vec::new() });
@@ -339,12 +367,229 @@ fn is_typst_ident(value: &str) -> bool {
     first.is_some_and(|first| first == '_' || first.is_alphabetic()) && rest_valid && !is_keyword
 }
 
-fn to_elements(markdown: &str) -> (Vec<Element>, bool) {
-    let mut emitter = Emitter::new(extract_tables(markdown));
-    for event in Parser::new_ext(markdown, Options::all()) {
+fn to_elements(markdown: &str, backend: MarkdownBackend) -> (Vec<Element>, bool) {
+    let events = parser_events(markdown, backend);
+    let tables = extract_tables_from_events(events.iter().cloned());
+    let mut emitter = Emitter::new(tables);
+    for event in events {
         emitter.event(event);
     }
     emitter.finish()
+}
+
+fn parser_events(markdown: &str, backend: MarkdownBackend) -> Vec<Event<'static>> {
+    match backend {
+        MarkdownBackend::PulldownCmark => Parser::new_ext(markdown, Options::all())
+            .map(Event::into_static)
+            .collect(),
+        MarkdownBackend::Comrak => {
+            let arena = Arena::new();
+            let mut options = ComrakOptions::default();
+            options.extension.alerts = true;
+            options.extension.autolink = true;
+            options.extension.strikethrough = true;
+            options.extension.subscript = true;
+            options.extension.superscript = true;
+            options.extension.table = true;
+            options.extension.tasklist = true;
+            options.extension.footnotes = true;
+            options.extension.description_lists = true;
+            options.extension.math_dollars = true;
+            options.extension.math_code = true;
+            options.extension.wikilinks_title_after_pipe = true;
+            options.parse.smart = true;
+            let root = parse_document(&arena, markdown, &options);
+            let mut events = Vec::new();
+            comrak_node_events(root, &mut events);
+            events
+        }
+    }
+}
+
+fn comrak_node_events<'a>(node: &'a AstNode<'a>, events: &mut Vec<Event<'static>>) {
+    let value = node.data.borrow().value.clone();
+    match value {
+        NodeValue::Text(text) => events.push(Event::Text(CowStr::from(text))),
+        NodeValue::SoftBreak => events.push(Event::SoftBreak),
+        NodeValue::LineBreak => events.push(Event::HardBreak),
+        NodeValue::Code(code) => events.push(Event::Code(CowStr::from(code.literal))),
+        NodeValue::HtmlInline(html) => events.push(Event::InlineHtml(CowStr::from(html))),
+        NodeValue::HtmlBlock(html) => events.push(Event::Html(CowStr::from(html.literal))),
+        NodeValue::ThematicBreak => events.push(Event::Rule),
+        NodeValue::CodeBlock(code) => {
+            let kind = if code.fenced {
+                CodeBlockKind::Fenced(CowStr::from(code.info))
+            } else {
+                CodeBlockKind::Indented
+            };
+            events.push(Event::Start(Tag::CodeBlock(kind)));
+            events.push(Event::Text(CowStr::from(code.literal)));
+            events.push(Event::End(TagEnd::CodeBlock));
+        }
+        NodeValue::Table(table) => {
+            let alignments = table
+                .alignments
+                .into_iter()
+                .map(|alignment| match alignment {
+                    TableAlignment::None => Alignment::None,
+                    TableAlignment::Left => Alignment::Left,
+                    TableAlignment::Center => Alignment::Center,
+                    TableAlignment::Right => Alignment::Right,
+                })
+                .collect();
+            emit_container(node, Tag::Table(alignments), TagEnd::Table, events);
+        }
+        NodeValue::TableRow(header) => {
+            if header {
+                emit_container(node, Tag::TableHead, TagEnd::TableHead, events);
+            } else {
+                emit_container(node, Tag::TableRow, TagEnd::TableRow, events);
+            }
+        }
+        NodeValue::TableCell => {
+            emit_container(node, Tag::TableCell, TagEnd::TableCell, events);
+        }
+        NodeValue::TaskItem(done) => {
+            events.push(Event::Start(Tag::Item));
+            events.push(Event::TaskListMarker(done.is_some()));
+            emit_children(node, events);
+            events.push(Event::End(TagEnd::Item));
+        }
+        NodeValue::Document
+        | NodeValue::FrontMatter(_)
+        | NodeValue::Paragraph
+        | NodeValue::BlockQuote
+        | NodeValue::MultilineBlockQuote(_)
+        | NodeValue::List(_)
+        | NodeValue::Item(_)
+        | NodeValue::Heading(_)
+        | NodeValue::Emph
+        | NodeValue::Strong
+        | NodeValue::Strikethrough
+        | NodeValue::Superscript
+        | NodeValue::Subscript
+        | NodeValue::Link(_)
+        | NodeValue::Image(_)
+        | NodeValue::Alert(_)
+        | NodeValue::FootnoteDefinition(_)
+        | NodeValue::FootnoteReference(_)
+        | NodeValue::Math(_)
+        | NodeValue::Raw(_)
+        | NodeValue::Escaped
+        | NodeValue::WikiLink(_)
+        | NodeValue::Underline
+        | NodeValue::SpoileredText
+        | NodeValue::EscapedTag(_)
+        | NodeValue::DescriptionList
+        | NodeValue::DescriptionItem(_)
+        | NodeValue::DescriptionTerm
+        | NodeValue::DescriptionDetails => {
+            if let Some((tag, end)) = comrak_container_tag(&value) {
+                emit_container(node, tag, end, events);
+            } else {
+                emit_children(node, events);
+            }
+        }
+    }
+}
+
+fn emit_container<'a>(
+    node: &'a AstNode<'a>,
+    tag: Tag<'static>,
+    end: TagEnd,
+    events: &mut Vec<Event<'static>>,
+) {
+    let tight_paragraph = matches!(&tag, Tag::Paragraph) && is_tight_list_paragraph(node);
+    if !tight_paragraph {
+        events.push(Event::Start(tag));
+    }
+    emit_children(node, events);
+    if !tight_paragraph {
+        events.push(Event::End(end));
+    }
+}
+
+fn emit_children<'a>(node: &'a AstNode<'a>, events: &mut Vec<Event<'static>>) {
+    for child in node.children() {
+        comrak_node_events(child, events);
+    }
+}
+
+fn is_tight_list_paragraph<'a>(node: &'a AstNode<'a>) -> bool {
+    let Some(item) = node.parent() else {
+        return false;
+    };
+    if !matches!(
+        item.data.borrow().value,
+        NodeValue::Item(_) | NodeValue::TaskItem(_)
+    ) {
+        return false;
+    }
+    item.parent().is_some_and(
+        |list| matches!(list.data.borrow().value, NodeValue::List(metadata) if metadata.tight),
+    )
+}
+
+fn comrak_container_tag(value: &NodeValue) -> Option<(Tag<'static>, TagEnd)> {
+    let tag = match value {
+        NodeValue::Paragraph => Tag::Paragraph,
+        NodeValue::BlockQuote | NodeValue::MultilineBlockQuote(_) => Tag::BlockQuote(None),
+        NodeValue::Alert(alert) => Tag::BlockQuote(Some(match alert.alert_type {
+            comrak::nodes::AlertType::Note => BlockQuoteKind::Note,
+            comrak::nodes::AlertType::Tip => BlockQuoteKind::Tip,
+            comrak::nodes::AlertType::Important => BlockQuoteKind::Important,
+            comrak::nodes::AlertType::Warning => BlockQuoteKind::Warning,
+            comrak::nodes::AlertType::Caution => BlockQuoteKind::Caution,
+        })),
+        NodeValue::List(list) => Tag::List(match list.list_type {
+            ListType::Bullet => None,
+            ListType::Ordered => u64::try_from(list.start).ok(),
+        }),
+        NodeValue::Item(_) => Tag::Item,
+        NodeValue::Heading(heading) => Tag::Heading {
+            level: match heading.level {
+                1 => HeadingLevel::H1,
+                2 => HeadingLevel::H2,
+                3 => HeadingLevel::H3,
+                4 => HeadingLevel::H4,
+                5 => HeadingLevel::H5,
+                _ => HeadingLevel::H6,
+            },
+            id: None,
+            classes: Vec::new(),
+            attrs: Vec::new(),
+        },
+        NodeValue::Emph => Tag::Emphasis,
+        NodeValue::Strong => Tag::Strong,
+        NodeValue::Strikethrough => Tag::Strikethrough,
+        NodeValue::Superscript => Tag::Superscript,
+        NodeValue::Subscript => Tag::Subscript,
+        NodeValue::Link(link) => Tag::Link {
+            link_type: LinkType::Inline,
+            dest_url: CowStr::from(link.url.clone()),
+            title: CowStr::from(link.title.clone()),
+            id: CowStr::from(""),
+        },
+        NodeValue::Image(link) => Tag::Image {
+            link_type: LinkType::Inline,
+            dest_url: CowStr::from(link.url.clone()),
+            title: CowStr::from(link.title.clone()),
+            id: CowStr::from(""),
+        },
+        NodeValue::WikiLink(link) => Tag::Link {
+            link_type: LinkType::Inline,
+            dest_url: CowStr::from(link.url.clone()),
+            title: CowStr::from(""),
+            id: CowStr::from(""),
+        },
+        NodeValue::FootnoteDefinition(definition) => {
+            Tag::FootnoteDefinition(CowStr::from(definition.name.clone()))
+        }
+        _ => return None,
+    };
+
+    let end = tag.to_end();
+    Some((tag, end))
 }
 
 struct Emitter {
@@ -966,6 +1211,19 @@ mod tests {
         assert!(doc.body().contains("= Hi"));
         assert!(doc.body().contains("#emph[text]"));
         assert!(doc.body().contains("`code`"));
+    }
+
+    #[test]
+    fn backends_render_supported_markdown_equivalently() {
+        let input = "---\ntitle: Backend parity\n---\n\n# Heading\n\nA *paragraph* with **strong**, ~~strike~~, ^super^, ~sub~, `code`, [link](https://example.com), and ![alt](image.png).\n\n- first\n- second\n\n1. ordered\n2. next\n\n- [x] done\n- [ ] pending\n\n> quoted\n\n> [!WARNING]\n> alert text\n\n| left | center | right |\n| :--- | :----: | ----: |\n| a | b | c |\n\n```rust\nlet answer = 42;\n```\n\nSmart punctuation -- and [[topic|wiki]].\n\n---\n";
+        let pulldown = parse_with_backend(input, None, MarkdownBackend::PulldownCmark)
+            .expect("parse with pulldown-cmark");
+        let comrak =
+            parse_with_backend(input, None, MarkdownBackend::Comrak).expect("parse with Comrak");
+
+        assert_eq!(comrak.meta, pulldown.meta);
+        assert_eq!(comrak.elements, pulldown.elements);
+        assert_eq!(comrak.has_alerts(), pulldown.has_alerts());
     }
 
     #[test]
