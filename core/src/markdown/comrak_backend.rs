@@ -252,7 +252,11 @@ impl Emitter {
             },
             // Unsupported HTML and extensions are intentionally omitted, as
             // they are in the Pulldown emitter; never serialize them as HTML.
-            _ => {}
+            _ => tracing::debug!(
+                target: "tome_md",
+                node = ?node.data.borrow().value,
+                "omitting unsupported Comrak AST node"
+            ),
         }
     }
 
